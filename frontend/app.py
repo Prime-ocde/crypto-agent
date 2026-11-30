@@ -1866,11 +1866,26 @@ live_ctx = {
     },
 }
 
-tab_live, tab_manual, tab_backtest, tab_mood = st.tabs(
-    ["📊 实时行情", "💼 手动交易", "🧮 回测分析", "🧠 情绪 · 新闻"]
+VIEW_LIVE = "📊 实时行情"
+VIEW_MANUAL = "💼 手动交易"
+VIEW_BACKTEST = "🧮 回测分析"
+VIEW_MOOD = "🧠 情绪 · 新闻"
+VIEWS = (VIEW_LIVE, VIEW_MANUAL, VIEW_BACKTEST, VIEW_MOOD)
+
+# 用 segmented_control 而不是 st.tabs：tab 里的 st.fragment(run_every=...) 即使不可见
+# 也会继续按定时器重跑（实测隐藏页 25 秒内仍触发 7 次），两页叠加等于白算一倍。
+active_view = (
+    st.segmented_control(
+        "切换视图",
+        VIEWS,
+        default=VIEW_LIVE,
+        key="active_view",
+        label_visibility="collapsed",
+    )
+    or VIEW_LIVE
 )
 
-with tab_live:
+if active_view == VIEW_LIVE:
     if paused:
         live_panel_manual(live_ctx)
     else:
@@ -1879,13 +1894,13 @@ with tab_live:
     if _inspector:
         render_candle_inspector(_inspector, symbol, interval)
 
-with tab_manual:
+if active_view == VIEW_MANUAL:
     if paused:
         manual_panel(live_ctx)
     else:
         manual_panel_auto(live_ctx)
 
-with tab_backtest:
+if active_view == VIEW_BACKTEST:
     payload = st.session_state.get("_last_payload")
     if not payload or not payload.get("candles"):
         payload = resolve_data(backend_url, symbol, interval, limit, offline)
@@ -2038,7 +2053,7 @@ with tab_backtest:
     )
 
 
-with tab_mood:
+if active_view == VIEW_MOOD:
     st.markdown("##### 🧠 市场情绪（FOMO 指数）")
     st.caption(
         "恐惧贪婪指数 + 合约资金费 + 多空账户比 的合成分数。只做展示与教学，不参与自动交易。"
