@@ -211,3 +211,30 @@ def test_saved_file_is_valid_json_with_schema(tmp_path) -> None:
     assert payload["version"] == 1
     assert payload["symbol"] == "BTCUSDT"
     assert payload["ledger"]["config"]["mode"] == "futures"
+
+
+# ---------------------------------------------------------------- 浏览器备份往返
+def test_from_payload_restores_records_and_position(tmp_path) -> None:
+    """云端容器重启后靠 `to_dict()` 的快照恢复：持仓、成交、现金都要一模一样。"""
+    account = ManualAccount.create("BTCUSDT", capital=10_000, leverage=20, path=tmp_path / "a.json")
+    account.open("long", 80_000.0, 1_700_000_000_000, margin_usdt=1_000.0)
+    account.save()
+    payload = account.to_dict()
+
+    restored = ManualAccount.from_payload(payload, symbol="BTCUSDT", path=tmp_path / "b.json")
+    assert restored.symbol == "BTCUSDT"
+    assert len(restored.records) == 1
+    assert len(restored.ledger.lots) == 1
+    assert restored.ledger.lots[0]["price"] == 80_000.0
+    assert restored.ledger.cash == pytest.approx(account.ledger.cash)
+    assert restored.to_dict()["ledger"]["lots"] == account.to_dict()["ledger"]["lots"]
+
+
+def test_from_payload_rejects_other_symbol_and_bad_version() -> None:
+    payload = ManualAccount.create("BTCUSDT").to_dict()
+    with pytest.raises(ValueError, match="不匹配"):
+        ManualAccount.from_payload(payload, symbol="ETHUSDT")
+    with pytest.raises(ValueError, match="版本"):
+        ManualAccount.from_payload({**payload, "version": 99}, symbol="BTCUSDT")
+    with pytest.raises(ValueError, match="字典"):
+        ManualAccount.from_payload("not-a-dict", symbol="BTCUSDT")  # type: ignore[arg-type]

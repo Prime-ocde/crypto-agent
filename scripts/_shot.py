@@ -26,7 +26,9 @@ PORT = 9333
 async def capture(url: str, out: Path, wait_s: float = 12.0, js: str = "", out2: Path | None = None, wait2: float = 10.0, post_js_wait: float = 3.5) -> None:
     import websockets
 
-    profile = Path(tempfile.mkdtemp(prefix="edge-cdp-"))
+    profile_env = os.getenv("SHOT_PROFILE")
+    profile = Path(profile_env) if profile_env else Path(tempfile.mkdtemp(prefix="edge-cdp-"))
+    Path(profile).mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(
         [
             EDGE,

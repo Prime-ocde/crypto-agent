@@ -99,7 +99,15 @@ class ManualAccount:
             raise ValueError(f"账户文件不存在：{file_path}") from exc
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError(f"账户文件无法解析：{file_path}（{type(exc).__name__}）") from exc
+        return cls.from_payload(payload, symbol=symbol, path=file_path)
 
+    @classmethod
+    def from_payload(
+        cls, payload: dict, symbol: str | None = None, path: Path | str | None = None
+    ) -> "ManualAccount":
+        """从 `to_dict()` 的结果恢复（浏览器本地备份也走这条路径）。"""
+        if not isinstance(payload, dict):
+            raise ValueError("账户快照必须是字典")
         version = payload.get("version")
         if version != SCHEMA_VERSION:
             raise ValueError(f"账户文件版本不兼容：{version!r}（期望 {SCHEMA_VERSION}）")
@@ -116,7 +124,7 @@ class ManualAccount:
             records=payload.get("records") or [],
             liquidations=payload.get("liquidations") or [],
             created_at=payload.get("created_at"),
-            path=file_path,
+            path=path,
         )
         account.updated_at = int(payload.get("updated_at") or account.created_at)
         return account

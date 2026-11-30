@@ -32,7 +32,7 @@ if str(ROOT) not in sys.path:
 
 from core.direct_feed import fetch_klines as fetch_direct_klines_raw  # noqa: E402
 from core.freshness import usable  # noqa: E402
-from core.manual_trading import ManualAccount, now_ms  # noqa: E402
+from core.manual_trading import ManualAccount, default_path, now_ms  # noqa: E402
 from core.indicators import bollinger, kdj, macd, rsi, sma  # noqa: E402
 from core.news import merge_news, parse_rss  # noqa: E402
 from core.sentiment import composite_sentiment  # noqa: E402
@@ -43,6 +43,7 @@ from core.timeframe import interval_label, interval_ms  # noqa: E402
 from frontend.lwc import build_lines_payload as lwc_lines  # noqa: E402
 from frontend.lwc import build_payload as lwc_payload  # noqa: E402
 from frontend.lwc import render as lwc_render  # noqa: E402
+from frontend.store import read_store, write_store  # noqa: E402
 
 DATA_DIR = ROOT / "data"
 DEFAULT_SYMBOLS = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT"]
@@ -1455,15 +1456,109 @@ def live_panel_manual(ctx: dict) -> None:
 MANUAL_KEY = "manual_account"
 
 
+MANUAL_STORE_PREFIX = "crypto-agent/manual/"
+
+
+def _manual_store_key(symbol: str) -> str:
+    return MANUAL_STORE_PREFIX + str(symbol).upper()
+
+
+def _persist_manual(account: ManualAccount) -> None:
+    """落盘 + 镜像到浏览器本地。
+
+    Streamlit Cloud 的容器文件系统是临时的：休眠被回收、或重新部署后
+    `data/manual/*.json` 会消失。所以每次变更都往访问者浏览器的 localStorage
+    同步一份快照，重启后还能读回来（同值时跳过，避免无谓的组件重渲染）。
+    """
+    account.save()
+    payload = account.to_dict()
+    digest = hashlib.md5(
+        json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+    if st.session_state.get("_manual_digest") == digest:
+        return
+    write_store(_manual_store_key(account.symbol), payload)
+    st.session_state["_manual_digest"] = digest
+
+
+def _browser_backup(symbol: str) -> dict | None:
+    """读浏览器备份。
+
+    组件值是异步的：第一轮返回 None，等浏览器应答触发 rerun 后第二轮才有值。
+    所以这里每轮都读（0 高度、开销可忽略），由调用方决定什么时候用。
+    """
+    value = read_store(
+        _manual_store_key(symbol), widget_key=f"manual-backup-{str(symbol).upper()}"
+    )
+    return value if isinstance(value, dict) else None
+
+
+def _is_pristine(account: ManualAccount) -> bool:
+    """刚建出来、还没有任何成交和费用的空账户（可以被备份安全替换）。"""
+    return (
+        not account.records
+        and not account.liquidations
+        and not account.ledger.lots
+        and abs(account.ledger.total_fees) < 1e-9
+        and abs(account.ledger.realized_pnl) < 1e-9
+    )
+
+
 def get_manual_account(symbol: str, capital: float) -> ManualAccount:
-    """按交易对加载/新建账户：同一个交易对刷新页面不丢仓位（存档在 data/manual/）。"""
+    """按交易对加载/新建账户。
+
+    顺序：会话内存 → 服务器存档 → 浏览器本地备份 → 新建。
+    容器重启会清空前两者，所以第三者是真正的兜底；备份是异步到达的，
+    因此空账户在备份到达的那一刻会被替换掉。
+    """
+    symbol = str(symbol).upper()
     account = st.session_state.get(MANUAL_KEY)
-    if account is None or account.symbol != str(symbol).upper():
-        account = ManualAccount.load_or_create(
-            symbol, capital=float(max(capital, 100.0)), leverage=20.0
+    if account is not None and account.symbol == symbol:
+        # 已有账户：只有在「刚建的空账户」且备份刚到时才替换
+        if not _is_pristine(account):
+            return account
+        backup = _browser_backup(symbol)
+        if backup is None:
+            return account
+        restored = _account_from_backup(backup, symbol, account.path)
+        if restored is None:
+            return account
+        st.session_state[MANUAL_KEY] = restored
+        _persist_manual(restored)
+        st.toast("已从浏览器本地备份恢复手动交易账户", icon="💾")
+        return restored
+
+    path = default_path(symbol)
+    try:
+        account = ManualAccount.load(path, symbol=symbol)
+    except ValueError:
+        account = None
+
+    backup = _browser_backup(symbol) if account is None else None
+    if backup is not None:
+        restored = _account_from_backup(backup, symbol, path)
+        if restored is not None:
+            account = restored
+            _persist_manual(restored)
+            st.toast("已从浏览器本地备份恢复手动交易账户", icon="💾")
+
+    if account is None:
+        account = ManualAccount.create(
+            symbol, capital=float(max(capital, 100.0)), leverage=20.0, path=path
         )
-        st.session_state[MANUAL_KEY] = account
+    st.session_state[MANUAL_KEY] = account
     return account
+
+
+def _account_from_backup(payload: dict, symbol: str, path) -> ManualAccount | None:
+    """备份里没有实际仓位/成交就不还原（避免把空壳当成"恢复成功"）。"""
+    try:
+        restored = ManualAccount.from_payload(payload, symbol=symbol, path=path)
+    except ValueError:
+        return None
+    if not restored.records and not restored.ledger.lots:
+        return None
+    return restored
 
 
 def _apply_budget_ratio(ratio: float, cash_available: float) -> None:
@@ -1496,11 +1591,11 @@ def render_manual_body(ctx: dict) -> None:
     # 先推进账户（资金费 + 强平），再读快照
     event = account.tick(price, now_ms())
     if event["liquidations"]:
-        account.save()
+        _persist_manual(account)
         for record in event["liquidations"]:
             st.toast(f"💥 强平：{record['reason']}", icon="🚨")
     elif abs(event["funding"]) > 1e-9:
-        account.save()
+        _persist_manual(account)
 
     snapshot = account.snapshot(price)
     flat = snapshot["position"] == "flat"
@@ -1576,7 +1671,7 @@ def render_manual_body(ctx: dict) -> None:
             try:
                 account.set_leverage(leverage_value)
                 account.open(side, price, now_ms(), margin_usdt=float(margin))
-                account.save()
+                _persist_manual(account)
             except ValueError as exc:
                 st.error(f"下单被拒绝：{exc}", icon="🚨")
             else:
@@ -1594,7 +1689,7 @@ def render_manual_body(ctx: dict) -> None:
             key="manual_close",
         ):
             account.close(price, now_ms())
-            account.save()
+            _persist_manual(account)
             st.toast("已平仓", icon="✅")
             snapshot = account.snapshot(price)
             flat = snapshot["position"] == "flat"
@@ -1604,14 +1699,52 @@ def render_manual_body(ctx: dict) -> None:
             st.caption(f"账户存档：{account.path}")
             if st.button("🔄 重置账户（清零重开）", width="stretch", key="manual_reset"):
                 fresh = ManualAccount.create(
-                    ctx["symbol"], capital=float(max(ctx["capital"], 100.0)), leverage=20.0
+                    ctx["symbol"],
+                    capital=float(max(ctx["capital"], 100.0)),
+                    leverage=20.0,
+                    path=account.path,
                 )
-                fresh.save(account.path)
+                _persist_manual(fresh)
                 st.session_state[MANUAL_KEY] = fresh
                 account = fresh
                 snapshot = account.snapshot(price)
                 flat = True
                 st.toast("账户已重置", icon="🔄")
+
+            st.divider()
+            st.caption(
+                "☁️ 云端容器在休眠/重新部署后会清空服务器存档；每次下单都会同步一份到"
+                "**本浏览器**，重开页面会自动读回来。换设备或换浏览器时，用下面两个按钮搬数据。"
+            )
+            st.download_button(
+                "⬇️ 导出账户 JSON",
+                data=json.dumps(account.to_dict(), ensure_ascii=False, indent=2),
+                file_name=f"manual-{str(ctx['symbol']).upper()}.json",
+                mime="application/json",
+                width="stretch",
+                key="manual_export",
+            )
+            uploaded = st.file_uploader(
+                "⬆️ 导入账户 JSON（会覆盖当前账户）",
+                type=["json"],
+                key="manual_import",
+            )
+            if uploaded is not None:
+                try:
+                    restored = ManualAccount.from_payload(
+                        json.loads(uploaded.read().decode("utf-8")),
+                        symbol=ctx["symbol"],
+                        path=account.path,
+                    )
+                except (ValueError, UnicodeDecodeError) as exc:
+                    st.error(f"导入失败：{exc}", icon="🚨")
+                else:
+                    st.session_state[MANUAL_KEY] = restored
+                    st.session_state.pop("_manual_digest", None)
+                    st.session_state[f"_manual_browser_checked_{str(ctx['symbol']).upper()}"] = True
+                    _persist_manual(restored)
+                    st.toast("账户已导入，持仓与成交记录已恢复", icon="📥")
+                    st.rerun()
 
     with position_col:
         st.markdown("##### 📊 持仓")
