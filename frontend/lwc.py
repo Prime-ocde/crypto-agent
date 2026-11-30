@@ -37,22 +37,21 @@ def build_payload(
 ) -> dict:
     """把内部 K 线/指标/成交记录翻译成组件要的 JSON。"""
     rows = clean_rows(candles)
+    # 紧凑格式：[t, o, h, l, c] / [t, v, 是否上涨]
+    # 带键对象的 JSON 会膨胀 3~4 倍（实测 300 根就到 179KB），数组能砍掉一半以上。
+    # 数值统一取位数：浮点尾巴（79030.12000000001）能占掉将近一半的字节数
     candle_points = [
-        {
-            "time": _chart_time(row["t"]),
-            "open": row["o"],
-            "high": row["h"],
-            "low": row["l"],
-            "close": row["c"],
-        }
+        [
+            _chart_time(row["t"]),
+            round(row["o"], 2),
+            round(row["h"], 2),
+            round(row["l"], 2),
+            round(row["c"], 2),
+        ]
         for row in rows
     ]
     volume_points = [
-        {
-            "time": _chart_time(row["t"]),
-            "value": row["v"],
-            "color": "rgba(38,166,154,0.40)" if row["c"] >= row["o"] else "rgba(239,83,80,0.40)",
-        }
+        [_chart_time(row["t"]), round(row["v"], 4), 1 if row["c"] >= row["o"] else 0]
         for row in rows
     ]
 
@@ -64,7 +63,7 @@ def build_payload(
             value = _finite(point[1])
             if ts is None or value is None:
                 continue
-            points.append({"time": ts, "value": value})
+            points.append([ts, round(value, 4)])
         if points:
             overlay_payload.append(
                 {
@@ -109,11 +108,11 @@ def build_payload(
                 value = _finite(point[1])
                 if ts is None or value is None:
                     continue
-                points.append({"time": ts, "value": value, "color": point[2] if len(point) > 2 else None})
+                points.append([ts, round(value, 4)])
             colors = list(hist.get("colors") or [])
             for i, point in enumerate(points):
-                if not point.get("color") and i < len(colors):
-                    point["color"] = colors[i]
+                if i < len(colors):
+                    point.append(colors[i])
             if points:
                 entry["hist"] = {"points": points}
         for line in pane.get("lines") or []:
@@ -123,7 +122,7 @@ def build_payload(
                 value = _finite(point[1])
                 if ts is None or value is None:
                     continue
-                points.append({"time": ts, "value": value})
+                points.append([ts, round(value, 4)])
             if points:
                 entry["lines"].append(
                     {
@@ -195,7 +194,7 @@ def build_lines_payload(
             value = _finite(point[1])
             if ts is None or value is None:
                 continue
-            points.append({"time": ts, "value": value})
+            points.append([ts, round(value, 4)])
         if not points:
             continue
         line_payload.append(

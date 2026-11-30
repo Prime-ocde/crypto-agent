@@ -66,12 +66,13 @@ def test_build_payload_candles_volume_and_price_line() -> None:
     rows = [candle(), candle(offset=60_000, c=99.0)]
     payload = build_payload(rows, price_line={"price": 99.0, "title": "最新"})
 
+    # 紧凑数组格式：[t, o, h, l, c] / [t, v, 是否上涨]
     assert len(payload["candles"]) == 2
-    assert payload["candles"][0]["open"] == 100.0
-    assert payload["candles"][0]["time"] == chart_time(MS)
+    assert payload["candles"][0][1] == 100.0
+    assert payload["candles"][0][0] == chart_time(MS)
     assert len(payload["volume"]) == 2
-    assert payload["volume"][0]["color"].startswith("rgba(38,166,154")
-    assert payload["volume"][1]["color"].startswith("rgba(239,83,80")
+    assert payload["volume"][0][2] == 1  # 阳线
+    assert payload["volume"][1][2] == 0  # 阴线
     assert payload["priceLine"]["price"] == 99.0
     assert payload["priceLine"]["title"] == "最新"
 
@@ -124,7 +125,7 @@ def test_build_lines_payload_for_equity_like_charts() -> None:
 
     assert payload["candles"] == []
     assert len(payload["lineSeries"]) == 2
-    assert payload["lineSeries"][0]["points"][0]["time"] == chart_time(MS)
+    assert payload["lineSeries"][0]["points"][0][0] == chart_time(MS)
     assert payload["lineSeries"][1]["type"] == "area"
     assert payload["lineSeries"][1]["pane"] == 1
     assert payload["refLines"][0]["price"] == 0.0

@@ -1422,7 +1422,7 @@ def render_live_body(ctx: dict) -> None:
             key=f"lwc-live-{ctx['symbol']}-{ctx['interval']}-{strategy}",
             height=height,
         )
-        render_candle_inspector(candles, ctx["symbol"], ctx["interval"])
+        st.session_state["_inspector_candles"] = candles
     else:
         st.warning("当前没有可渲染的 K 线数据。", icon="📉")
 
@@ -1443,7 +1443,7 @@ def render_live_body(ctx: dict) -> None:
                 st.caption(f"后端不可达：{type(exc).__name__}")
 
 
-@st.fragment(run_every="2s")
+@st.fragment(run_every=f"{CHART_REFRESH_S:g}s")
 def live_panel_auto(ctx: dict) -> None:
     render_live_body(ctx)
 
@@ -1487,8 +1487,13 @@ def _browser_backup(symbol: str) -> dict | None:
     组件值是异步的：第一轮返回 None，等浏览器应答触发 rerun 后第二轮才有值。
     所以这里每轮都读（0 高度、开销可忽略），由调用方决定什么时候用。
     """
+    symbol = str(symbol).upper()
+    probes = int(st.session_state.get("_backup_probes", 0))
+    if probes >= 3:  # 探 3 轮还没有备份，就认为这台浏览器没有备份
+        return None
+    st.session_state["_backup_probes"] = probes + 1
     value = read_store(
-        _manual_store_key(symbol), widget_key=f"manual-backup-{str(symbol).upper()}"
+        _manual_store_key(symbol), widget_key=f"manual-backup-{symbol}"
     )
     return value if isinstance(value, dict) else None
 
@@ -1826,7 +1831,7 @@ def render_manual_body(ctx: dict) -> None:
         show_table(frame)
 
 
-@st.fragment(run_every="2s")
+@st.fragment(run_every=f"{CHART_REFRESH_S:g}s")
 def manual_panel_auto(ctx: dict) -> None:
     render_manual_body(ctx)
 
@@ -1870,6 +1875,9 @@ with tab_live:
         live_panel_manual(live_ctx)
     else:
         live_panel_auto(live_ctx)
+    _inspector = st.session_state.get("_inspector_candles")
+    if _inspector:
+        render_candle_inspector(_inspector, symbol, interval)
 
 with tab_manual:
     if paused:

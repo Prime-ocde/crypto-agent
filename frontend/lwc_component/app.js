@@ -47,6 +47,49 @@ const CHART_OPTIONS = {
   localization: { locale: "zh-CN" },
 };
 
+
+/* ---- 紧凑格式（数组）→ 对象 ----
+ * 每 5 秒都要把整段 K 线推给浏览器，用 {"time":..,"open":..} 这种带键对象会让
+ * payload 膨胀 3~4 倍（实测 179KB）。数组格式体积小一半以上，解析也更快。 */
+const UP_COLOR = "rgba(38,166,154,0.40)";
+const DOWN_COLOR = "rgba(239,83,80,0.40)";
+
+function normPoint(point) {
+  if (Array.isArray(point)) {
+    return point.length > 2
+      ? { time: point[0], value: point[1], color: point[2] || undefined }
+      : { time: point[0], value: point[1] };
+  }
+  return point;
+}
+
+function normalizeConfig(cfg) {
+  const candles = (cfg.candles || []).map((row) =>
+    Array.isArray(row)
+      ? { time: row[0], open: row[1], high: row[2], low: row[3], close: row[4] }
+      : row,
+  );
+  const volume = (cfg.volume || []).map((row) =>
+    Array.isArray(row)
+      ? { time: row[0], value: row[1], color: row[2] ? UP_COLOR : DOWN_COLOR }
+      : row,
+  );
+  const overlays = (cfg.overlays || []).map((o) => ({ ...o, points: (o.points || []).map(normPoint) }));
+  const panes = (cfg.panes || []).map((p) => ({
+    ...p,
+    hist: p.hist ? { ...p.hist, points: (p.hist.points || []).map(normPoint) } : p.hist,
+    lines: (p.lines || []).map((l) => ({ ...l, points: (l.points || []).map(normPoint) })),
+  }));
+  return {
+    ...cfg,
+    candles,
+    volume,
+    overlays,
+    panes,
+    lineSeries: (cfg.lineSeries || []).map((l) => ({ ...l, points: (l.points || []).map(normPoint) })),
+  };
+}
+
 function pad2(n) { return String(n).padStart(2, "0"); }
 
 /* 时间戳是「本地墙上时间的秒」，用 UTC getter 取出来正好是本地时间 */
@@ -321,7 +364,7 @@ function applyMarkers(markers) {
 }
 
 function render(args) {
-  const cfg = (args && args.config) || {};
+  const cfg = normalizeConfig((args && args.config) || {});
   ensureChart(cfg.height);
   const resetView = Boolean(cfg.resetView);
   if (!(cfg.candles && cfg.candles.length)) {
